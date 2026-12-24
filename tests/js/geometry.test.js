@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { discAngle, fit, gridRow, gridT, mergeLabels, stripRow } from "../../src/oiltank/web/static/js/geometry.js";
+import { discAngle, fit, gridRow, gridT, mergeLabels, stripRow, stripT } from "../../src/oiltank/web/static/js/geometry.js";
+import { StripEditor } from "../../src/oiltank/web/static/js/strip-editor.js";
 
 const golden = JSON.parse(readFileSync(new URL("../data/js-vectors.json", import.meta.url)));
 const close = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} != ${b}`);
@@ -15,6 +16,20 @@ test("gauge-over-time rows match the server's grid", () => {
     close(gridRow(golden.grid, t), row);
     close(gridT(golden.grid, row), t);
   }
+});
+
+test("strip handles display and edit the disc-centre row directly", () => {
+  const [first, last, rows] = [1.15, -0.15, 256];
+  const editor = Object.create(StripEditor.prototype);
+  editor.geometry = { axis: { top: [20, 30], bottom: [23, 180] }, disc: { height: 32 } };
+  editor.strip = { t_first: first, t_last: last, rows };
+  editor.points = [{ fraction: 0.5, t: 0.62 }];
+  close(editor.rowFor(0.5), stripRow(0.62, first, last, rows));
+  let edited;
+  editor.onMove = (point) => { edited = point; };
+  editor.move(0.5, 127);
+  assert.equal(edited?.fraction, 0.5);
+  close(edited.t, stripT(127, first, last, rows));
 });
 
 test("strip rows match the server's strips", () => {

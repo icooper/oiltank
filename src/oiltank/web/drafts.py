@@ -14,7 +14,7 @@ import numpy as np
 
 from oiltank.calibrate import check_anchor, scan_disc_sizes, warnings
 from oiltank.calibration import IMPLICIT_E, IMPLICIT_F, Calibration
-from oiltank.geometry import Aligner
+from oiltank.geometry import Aligner, rectify
 from oiltank.model import Frame, FrameResult, GrayImage
 from oiltank.pipeline import measure
 from oiltank.readers import ReaderConfig, build_reader
@@ -121,6 +121,18 @@ def strip_view(result: FrameResult, calibration: Calibration) -> dict[str, Any] 
     ok, png = cv2.imencode(".png", strip.pixels)
     if not ok:
         return None
+    raw_png = None
+    if strip.background_corrected:
+        raw = rectify(
+            result.frame.gray,
+            calibration.axis,
+            result.alignment,
+            rows=strip.rows,
+            cols=strip.cols,
+        )
+        encoded, raw_pixels = cv2.imencode(".png", raw.pixels)
+        if encoded:
+            raw_png = "data:image/png;base64," + base64.b64encode(raw_pixels.tobytes()).decode()
     first, last = float(strip.t_of_row[0]), float(strip.t_of_row[-1])
 
     def row(t: float) -> float:
@@ -137,6 +149,8 @@ def strip_view(result: FrameResult, calibration: Calibration) -> dict[str, Any] 
     reading = result.reading
     return {
         "png": "data:image/png;base64," + base64.b64encode(png.tobytes()).decode(),
+        "raw_png": raw_png,
+        "background_corrected": strip.background_corrected,
         "rows": strip.rows,
         "t_first": round(first, 5),
         "t_last": round(last, 5),

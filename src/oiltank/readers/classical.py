@@ -10,13 +10,14 @@ The disc rides on a central rod, so the horizontal search is limited to a few px
 the axis; this keeps bright wall texture or glare at the dome's edges from being picked up.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
 
+from oiltank.background import bright_residual, match_exposure
 from oiltank.calibration import Disc
-from oiltank.model import FloatArray, GaugeStrip, Reading
+from oiltank.model import FloatArray, GaugeStrip, GrayImage, Reading
 from oiltank.readers.profile import find_peak, peak_confidence
 
 
@@ -54,10 +55,24 @@ def ellipse_template(width: float, height: float, ring: float) -> tuple[FloatArr
 class ClassicalReader:
     name = "classical"
 
-    def __init__(self, disc: Disc, params: ClassicalParams | None = None) -> None:
+    def __init__(
+        self,
+        disc: Disc,
+        params: ClassicalParams | None = None,
+        *,
+        background: GrayImage | None = None,
+    ) -> None:
         self._disc = disc
         self._params = params or ClassicalParams()
+        self._background = background
         self._cache: dict[tuple[float, float], tuple[FloatArray, FloatArray]] = {}
+
+    def prepare(self, strip: GaugeStrip) -> GaugeStrip:
+        if self._background is None or strip.background_corrected:
+            return strip
+        gain, offset = match_exposure(self._background, strip.pixels)
+        pixels = bright_residual(strip.pixels, self._background, gain, offset)
+        return replace(strip, pixels=pixels, background_corrected=True)
 
     def _template(self, strip: GaugeStrip) -> tuple[FloatArray, FloatArray]:
         key = (round(strip.px_per_col, 4), round(strip.px_per_row, 4))
@@ -82,6 +97,12 @@ class ClassicalReader:
             cv2.matchTemplate(image, template, cv2.TM_CCOEFF_NORMED, mask=mask), dtype=np.float32
         )
         result = np.nan_to_num(result, nan=-1.0, posinf=-1.0, neginf=-1.0)
+        if strip.background_corrected:
+            # Normalized correlation alone can give faint residual noise a high score.
+            # Require appreciable new light inside the candidate disc as well as its shape.
+            inner = (template > 0).astype(np.float32)
+            signal = cv2.matchTemplate(image, inner / inner.sum(), cv2.TM_CCORR)
+            result *= np.clip(signal / 12.0, 0.0, 1.0)
 
         # Limit the horizontal search to near the axis (template centred = strip centre).
         centred = (strip.cols - tw) // 2

@@ -15,7 +15,6 @@
   <nav class="tabs" aria-label="Views">
     <a href="#view=now" data-view="now">Now</a>
     <a href="#view=history" data-view="history">History</a>
-    <a href="#view=calibration" data-view="calibration">Calibration</a>
     <a href="#view=gauge" data-view="gauge">Gauge</a>
   </nav>
   <span id="service" class="chip" role="status">Connecting…</span>
@@ -103,65 +102,13 @@
       <canvas id="frame"></canvas>
       <figcaption id="frame-caption" class="muted"></figcaption>
     </figure>
-    <div class="reading-side">
-      <dl id="reading-facts" class="facts"></dl>
-      <form id="point-form" class="point-form" hidden>
-        <label>This reading was
-          <input id="point-level" type="number" min="0" max="100" step="0.1" required> %</label>
-        <input id="point-note" type="text" placeholder="How you know (optional)" aria-label="Note">
-        <button type="submit" class="quiet">Add as a calibration point</button>
-        <p id="point-message" class="muted" role="status"></p>
-      </form>
-    </div>
-  </section>
-</main>
-
-<main id="view-calibration" class="view" hidden>
-  <section class="card" aria-labelledby="points-heading">
-    <h2 id="points-heading">Calibration points</h2>
-    <p class="muted">Each point says what the gauge reads with the disc at one position; the scale
-      runs straight between them. With fewer than two, the bottom of travel stands in for E (or the
-      top for F). To set where the gauge reads full or empty, drag F or E along the gauge in the
-      <a href="#view=gauge">Gauge</a> tab: that adds a 100% or 0% point here.</p>
-    <p id="cal-read-only" class="muted" hidden>This web UI is read-only (OILTANK_WEB_READ_ONLY).</p>
-    <ul id="cal-warnings" class="warnings" hidden></ul>
-    <table class="points">
-      <thead><tr><th scope="col">Reading</th><th scope="col">Position</th><th scope="col">Note</th><th scope="col"><span class="visually-hidden">Remove</span></th></tr></thead>
-      <tbody id="points-body"></tbody>
-    </table>
-    <p id="points-empty" class="muted" hidden>No points yet.</p>
-    <p id="points-message" class="muted" role="status"></p>
-    <p class="muted">To add a point from a reading you trust, find it under
-      <a href="#view=history">History</a> and use “This reading was” beside it.</p>
-  </section>
-  <section id="delivery-card" class="card" aria-labelledby="delivery-heading">
-    <h2 id="delivery-heading">From a delivery</h2>
-    <p class="muted">The level before a refill plus the amount on the delivery ticket is what the
-      gauge should have read afterwards.</p>
-    <p id="no-fills" class="muted" hidden>No refills in the history yet.</p>
-    <form id="delivery-form" class="row-form">
-      <label>Refill <select id="fill-select"></select></label>
-      <label>Delivered <span class="with-unit"><input id="delivered" type="number" min="0"
-        step="0.1" required> <span id="delivered-unit">gal</span></span></label>
-      <label>Note <input id="delivery-note" type="text" placeholder="e.g. ticket 4411"></label>
-      <button type="submit" class="quiet">Add a point</button>
-    </form>
-    <p id="delivery-message" class="muted" role="status"></p>
-  </section>
-  <section class="card" aria-labelledby="preview-heading">
-    <h2 id="preview-heading">The last 30 days</h2>
-    <p class="muted">With your changes; the dashed grey line is the level as it is now.</p>
-    <div id="preview-plot" class="plots"><canvas id="preview-chart"></canvas></div>
-    <p id="preview-message" class="muted status" role="status"></p>
+    <dl id="reading-facts" class="facts"></dl>
   </section>
 </main>
 
 <main id="view-gauge" class="view" hidden>
   <section class="card gauge" aria-labelledby="gauge-heading">
-    <h2 id="gauge-heading">Where the gauge is</h2>
-    <p class="muted">The axis the disc travels (top of travel to bottom), the strip around it the
-      reader looks in, the disc's size, and the anchor: a patch of the scene that doesn't change,
-      which tells how far the camera has moved. Each change is checked against the frame shown.</p>
+    <h2 id="gauge-heading">Gauge calibration</h2>
     <div id="g-state" class="g-state" role="status">
       <span id="g-state-text"></span>
       <button type="button" class="quiet" id="g-reset" hidden>Back to saved</button>
@@ -169,37 +116,23 @@
     <div class="toolbar">
       <label class="group">Frame <select id="g-frame"></select></label>
       <button type="button" class="quiet" id="g-grab" hidden>Grab from the camera</button>
+      <button type="button" class="quiet" id="g-fit-strip">Zoom to strip crop</button>
       <button type="button" class="quiet" id="g-fit">Fit to the gauge</button>
     </div>
     <div class="gauge-layout">
       <div class="gauge-main">
         <div class="g-frame">
           <div id="g-stage" class="stage"><canvas id="g-canvas"
-            aria-label="The frame, with the gauge's axis, strip, marks and anchor. Drag the handles to change them."></canvas></div>
-          <p class="hint muted">Drag the round handles to move the axis ends or widen the strip,
-            the pink ones to move or resize the anchor, and the F and E tabs (left of their marks)
-            to set where the gauge reads full and empty. Scroll or pinch to zoom, drag elsewhere
-            to pan, double-click to fit.</p>
+            aria-label="Camera frame with the strip crop, the anchor and the detected disc."></canvas></div>
+          <p class="hint muted">The blue handles shape the strip crop. The pink handles set the
+            anchor used to track camera shifts. Scroll or pinch to zoom and drag the image to pan.</p>
         </div>
-        <figure class="g-strip">
-          <canvas id="g-strip" aria-label="The strip the reader gets from this frame, with its score for every row"></canvas>
-          <figcaption class="muted">The strip the reader gets from this frame with these
-            settings: the gauge's marks (dashed), where it put the disc (blue), and its score
-            for every row (right). It picks the highest.</figcaption>
-        </figure>
-      </div>
-      <div class="gauge-side">
         <div id="g-result" class="g-result" role="status" aria-live="polite"></div>
-        <details open>
-          <summary>Numbers</summary>
+        <details>
+          <summary>Frame geometry</summary>
           <form id="g-form" class="g-form">
             <fieldset><legend>Axis top (x, y)</legend><input id="g-top-x" type="number" step="0.5"><input id="g-top-y" type="number" step="0.5"></fieldset>
             <fieldset><legend>Axis bottom (x, y)</legend><input id="g-bottom-x" type="number" step="0.5"><input id="g-bottom-y" type="number" step="0.5"></fieldset>
-            <fieldset><legend>F, E: position along the axis</legend><input id="g-full" type="number" step="0.001" aria-label="F, position along the axis"><input id="g-empty" type="number" step="0.001" aria-label="E, position along the axis"></fieldset>
-            <div class="g-ends muted">
-              <div id="g-ends"></div>
-              <p>In the same units as the reading's position: 0 at the axis bottom, 1 at its top.</p>
-            </div>
             <fieldset><legend>Strip half-width, margin</legend><input id="g-half" type="number" step="1" min="1"><input id="g-margin" type="number" step="0.05" min="0" max="1"></fieldset>
             <fieldset><legend>Disc (width, height)</legend><input id="g-disc-w" type="number" step="1" min="1"><input id="g-disc-h" type="number" step="1" min="1"></fieldset>
             <fieldset><legend>Anchor (x, y, width, height)</legend><input id="g-anchor-x" type="number" step="1"><input id="g-anchor-y" type="number" step="1"><input id="g-anchor-w" type="number" step="1" min="16"><input id="g-anchor-h" type="number" step="1" min="16"></fieldset>
@@ -223,7 +156,39 @@
           <button type="button" id="g-rebase-save" hidden>Make this frame the reference (saves now)</button>
         </section>
       </div>
+      <section class="g-scale" id="g-scale" aria-labelledby="g-scale-title">
+        <h3 id="g-scale-title">Sight-glass scale</h3>
+        <p id="g-mark-hint" class="hint muted">Drag a percentage handle to the disc centre for
+          that level. The guide lines up with the score peak. Use ↑ or ↓ to nudge a focused handle.</p>
+        <label class="check" id="g-glass-control" hidden>
+          <input type="checkbox" id="g-show-glass"> Show glass markings
+        </label>
+        <figure class="g-strip">
+          <div id="g-strip-stage">
+            <canvas id="g-strip" aria-label="Gauge strip and disc score by row"></canvas>
+            <div role="group" aria-label="Calibration marks">
+              <button type="button" role="slider" class="strip-mark" data-strip-mark="1" aria-label="100% mark" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="255" aria-valuenow="0" hidden>100%</button>
+              <button type="button" role="slider" class="strip-mark" data-strip-mark="0.75" aria-label="75% mark" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="255" aria-valuenow="0" hidden>75%</button>
+              <button type="button" role="slider" class="strip-mark" data-strip-mark="0.5" aria-label="50% mark" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="255" aria-valuenow="0" hidden>50%</button>
+              <button type="button" role="slider" class="strip-mark" data-strip-mark="0.25" aria-label="25% mark" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="255" aria-valuenow="0" hidden>25%</button>
+              <button type="button" role="slider" class="strip-mark" data-strip-mark="0" aria-label="0% mark" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="255" aria-valuenow="0" hidden>0%</button>
+            </div>
+          </div>
+          <figcaption class="muted"><span id="g-strip-source">Waiting for the selected frame.</span>
+            The blue line shows the detected centre. The graph shows the score by row.</figcaption>
+        </figure>
+        <p class="muted" id="g-mark-defaults" hidden>Applying or moving a mark replaces the saved
+          scale with these five points when you save.</p>
+        <button type="button" class="quiet" id="g-use-marks" hidden>Use these five marks</button>
+        <p id="g-mark-status" class="muted" role="status"></p>
+      </section>
     </div>
+  </section>
+  <section id="calibration-preview" class="card" aria-labelledby="preview-heading" tabindex="-1">
+    <h2 id="preview-heading">The last 30 days</h2>
+    <p id="preview-legend" class="muted" hidden>Solid line shows the draft. Dashed line shows the saved calibration.</p>
+    <div id="preview-plot" class="plots"><canvas id="preview-chart" aria-label="Oil level over the last 30 days"></canvas></div>
+    <p id="preview-message" class="muted status" role="status"></p>
   </section>
 </main>
 
@@ -232,7 +197,7 @@
   <label class="check"><input type="checkbox" id="read-after" checked> Take a reading after saving</label>
   <button type="button" id="draft-save">Save</button>
   <button type="button" class="quiet" id="draft-discard">Discard</button>
-  <a href="#view=calibration">Review</a>
+  <a id="draft-review" href="#view=gauge&preview=1">Review</a>
   <p id="draft-message" role="status"></p>
 </div>
 </body>

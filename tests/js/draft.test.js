@@ -3,7 +3,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { draft, geometryOf, samePoints } from "../../src/oiltank/web/static/js/draft.js";
+import { draft, geometryOf, glassPoints, moveGlassPoint, pointPosition, samePoints } from "../../src/oiltank/web/static/js/draft.js";
+import { alongAxis, discRimOffset } from "../../src/oiltank/web/static/js/geometry.js";
 
 test("point lists compare by value", () => {
   const a = [{ at: [2168, 1047.5], fraction: 0.98, note: "x" }];
@@ -41,17 +42,34 @@ test("geometry changes make a draft dirty too, and are sent with it", () => {
   assert.equal(draft.dirty, false);
 });
 
-import { hasEnd, setEnd } from "../../src/oiltank/web/static/js/draft.js";
+const geometry = { axis: { top: [40, 50], bottom: [10, 150] }, disc: { width: 30, height: 20 } };
+const levels = [0, 0.25, 0.5, 0.75, 1];
 
-test("setting E and F points", () => {
-  const owner = { at: [2168, 1047.5], fraction: 0.98, note: "owner" };
-  const withF = setEnd([owner], 1, [2166.04, 1030.06], "F");
-  assert.deepEqual(withF, [owner, { at: [2166, 1030.1], fraction: 1, note: "F" }]);
-  assert.ok(hasEnd(withF, 1) && !hasEnd(withF, 0));
-  const moved = setEnd(withF, 1, [2166, 1025], "F again");
-  assert.equal(moved.length, 2);
-  assert.deepEqual(moved[1].at, [2166, 1025]);
-  const withE = setEnd(moved, 0, [2166, 1172], "E");
-  assert.deepEqual(withE.map((p) => p.fraction), [0, 0.98, 1]); // in order up the gauge
-  assert.equal(setEnd([{ t: 0.1, fraction: 0.003, note: "" }], 0, [1, 2], "E").length, 1); // the same point
+test("glass marks align to the near rim along a tilted axis", () => {
+  const marks = [-0.08, 0.14, 0.36, 0.58, 0.82];
+  const points = glassPoints([{ t: 0.8, fraction: 0.95 }], geometry, marks);
+  assert.deepEqual(points.map((p) => p.fraction), levels);
+  const offset = discRimOffset(geometry);
+  for (const [i, p] of points.entries()) {
+    const where = alongAxis(geometry.axis, marks[i]);
+    assert.ok(p.at.every((v, j) => Math.abs(v + offset[j] - where[j]) < 1e-9));
+  }
+});
+
+test("older calibrations seed five levels from the current scale", () => {
+  const points = glassPoints([{ t: 0.75, fraction: 0.6 }], geometry);
+  assert.deepEqual(points.map((p) => p.fraction), levels);
+  assert.ok(Math.abs(pointPosition(geometry.axis, points[2]) - 0.625) < 1e-9);
+  assert.equal(pointPosition(geometry.axis, points[4]), 1.25);
+});
+
+test("moving a mark ties all five positions to the strip axis and keeps their order", () => {
+  const original = { t: 0.5, fraction: 0.5, note: "Checked" };
+  const points = glassPoints([original], geometry, [0, 0.25, 0.5, 0.75, 1]);
+  assert.equal(points[2], original);
+  const moved = moveGlassPoint(points, geometry.axis, 0.5, 0.51);
+  assert.deepEqual(moved[2], { t: 0.51, fraction: 0.5, note: "Checked" });
+  assert.ok(moved.every((point) => Number.isFinite(point.t) && !point.at));
+  assert.ok(Math.abs(moved[1].t - pointPosition(geometry.axis, points[1])) <= 0.0005);
+  assert.throws(() => moveGlassPoint(points, geometry.axis, 0.5, 1), /marks in order/);
 });

@@ -45,7 +45,7 @@ def measure(
         if not alignment.ok:
             results.append(FrameResult(frame, alignment, strip=None, reading=None))
             continue
-        strip = rectify(frame.gray, calibration.axis, alignment)
+        strip = reader.prepare(rectify(frame.gray, calibration.axis, alignment))
         results.append(FrameResult(frame, alignment, strip, reader.read(strip)))
 
     notices: list[Notice] = []

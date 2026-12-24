@@ -34,6 +34,18 @@ def test_default_points_are_identity_and_clamped() -> None:
     assert cal.fraction(1.3) == 1.0
 
 
+def test_glass_mark_defaults_round_trip_without_changing_the_active_scale(tmp_path: Path) -> None:
+    marks = (-0.08, 0.14, 0.36, 0.58, 0.82)
+    cal = Calibration.model_validate(_data(glass_marks=marks))
+    path = tmp_path / "calibration.yaml"
+    cal.save(path)
+    loaded = Calibration.load(path)
+    assert loaded.glass_marks == marks
+    assert loaded.scale_points() == [(0, 0), (1, 1)]
+    with pytest.raises(ValidationError, match="glass marks must rise in order"):
+        Calibration.model_validate(_data(glass_marks=marks[::-1]))
+
+
 def test_extra_points_make_mapping_piecewise_linear() -> None:
     points = [
         {"t": 0.0, "fraction": 0.0},

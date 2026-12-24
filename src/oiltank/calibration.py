@@ -13,7 +13,7 @@ from typing import Annotated, Any, Self
 import numpy as np
 import yaml
 from numpy.typing import NDArray
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, PrivateAttr, model_validator
 
 from oiltank.model import GrayImage, Point
 from oiltank.sources.files import load_frame
@@ -232,14 +232,26 @@ class Calibration(_Model):
     disc: Disc
     anchor: Anchor
     points: list[CalibrationPoint] = Field(default_factory=list)
+    background_image: Path | None = None
+    """Optional disc-free frame in the reference frame's pixel coordinates."""
+    glass_marks: tuple[FiniteFloat, FiniteFloat, FiniteFloat, FiniteFloat, FiniteFloat] | None = (
+        None
+    )
+    """Optional starting positions of the printed 0/25/50/75/100 marks, in axis units.
+
+    These are positions on the glass. The editor aligns the near rim of the disc to each mark.
+    """
 
     _base_dir: Path = PrivateAttr(default_factory=Path.cwd)
     _anchor_patch: GrayImage | None = PrivateAttr(default=None)
+    _background_pixels: GrayImage | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
     def _check(self) -> Self:
         if self.version != CALIBRATION_VERSION:
             raise ValueError(f"unsupported calibration version {self.version}")
+        if self.glass_marks and any(a >= b for a, b in itertools.pairwise(self.glass_marks)):
+            raise ValueError("glass marks must rise in order from 0% to 100%")
         for (ta, fa), (tb, fb) in itertools.pairwise(self.scale_points()):
             if not (tb > ta and fb > fa):
                 raise ValueError(
@@ -283,7 +295,7 @@ class Calibration(_Model):
         An existing file's header comment is kept and its previous contents are copied to
         ``<name>.bak``.
         """
-        data = _rounded(self.model_dump(mode="json", exclude={"points"}))
+        data = _rounded(self.model_dump(mode="json", exclude={"points"}, exclude_none=True))
         points = [_point_yaml(p) for p in sorted(self.points, key=lambda p: p.t_on(self.axis))]
         header = _DEFAULT_HEADER
         if path.exists():
@@ -341,6 +353,22 @@ class Calibration(_Model):
         self.check_frame_size((gray.shape[1], gray.shape[0]))
         x, y, w, h = self.anchor.rect
         self._anchor_patch = np.ascontiguousarray(gray[y : y + h, x : x + w])
+
+    @property
+    def background_pixels(self) -> GrayImage | None:
+        """The disc-free frame, loaded on first use."""
+        if self.background_image is not None and self._background_pixels is None:
+            path = self._base_dir / self.background_image
+            try:
+                self.use_background(load_frame(path).gray)
+            except (OSError, ValueError) as e:
+                raise CalibrationError(f"cannot use background image {path}: {e}") from e
+        return self._background_pixels
+
+    def use_background(self, gray: GrayImage) -> None:
+        """Use a newly built background before it has been written to disk."""
+        self.check_frame_size((gray.shape[1], gray.shape[0]))
+        self._background_pixels = gray
 
     def check_frame_size(self, size: tuple[int, int]) -> None:
         if tuple(size) != tuple(self.frame_size):

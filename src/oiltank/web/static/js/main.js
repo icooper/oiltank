@@ -1,13 +1,13 @@
-// Starts the page: the Now and History views (chosen by the #hash), status polling and Read now.
+// Starts the page: the view chosen by the #hash, status polling and Read now.
 // `?embed=card` shows a compact History view for a Home Assistant card; `?theme=` forces a theme.
 
 import { getJSON, postJSON } from "./api.js";
-import { CalibrationView, wireDraftBar } from "./calibration.js";
+import { wireDraftBar } from "./calibration.js";
 import { draft } from "./draft.js";
 import { GaugeView } from "./gauge.js";
 import { HistoryView } from "./history.js";
 import { render } from "./status.js";
-import { formatHash, parseHash, parseOptions } from "./store.js";
+import { formatHash, parseHash, parseOptions, VIEWS } from "./store.js";
 
 const POLL_MS = 5000;
 const options = parseOptions(window.location.search);
@@ -25,26 +25,21 @@ window.addEventListener("unhandledrejection", (e) => showError(e.reason?.message
 // ---- views --------------------------------------------------------------------------------------
 
 let historyView = null;
-let calibrationView = null;
 let gaugeView = null;
 
 function show() {
   const state = parseHash(window.location.hash);
   const view = options.card ? "history" : state.view;
-  for (const name of ["now", "history", "calibration", "gauge"]) {
+  for (const name of VIEWS) {
     document.getElementById(`view-${name}`).hidden = name !== view;
   }
   for (const tab of document.querySelectorAll(".tabs a")) {
     tab.setAttribute("aria-current", tab.dataset.view === view ? "page" : "false");
   }
-  if (view === "calibration") {
-    calibrationView ??= new CalibrationView(document.getElementById("view-calibration"));
-    calibrationView.open();
-    return;
-  }
   if (view === "gauge") {
     gaugeView ??= new GaugeView(document.getElementById("view-gauge"));
     gaugeView.open();
+    if (state.preview) document.getElementById("calibration-preview").focus();
     return;
   }
   if (view !== "history") return;
@@ -64,7 +59,7 @@ function show() {
 
 window.addEventListener("hashchange", show);
 
-// The calibration draft: loaded for the "This reading was" form and the unsaved-changes bar.
+// Load the calibration draft for the Gauge editor and unsaved-changes bar.
 // Once a change is saved (from the bar, or a rebase), every level may have changed.
 wireDraftBar();
 draft.addEventListener("saved", () => {

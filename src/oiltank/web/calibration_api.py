@@ -173,6 +173,7 @@ def calibration_router(workspace: Workspace, frames: FrameStore, *, read_only: b
             "capacity": tank.capacity,
             "reference_image": calibration.reference_image.as_posix(),
             "frame_size": list(calibration.frame_size),
+            "glass_marks": calibration.glass_marks,
             "axis": calibration.axis.model_dump(mode="json"),
             "disc": calibration.disc.model_dump(mode="json"),
             "anchor": calibration.anchor.model_dump(mode="json"),
@@ -324,7 +325,7 @@ def calibration_router(workspace: Workspace, frames: FrameStore, *, read_only: b
                 "a rebase only moves the gauge with the camera; save it on its own, then change "
                 "the axis",
             )
-        return draft.updated(reference_image=name), frame.data
+        return draft.updated(reference_image=name, background_image=None), frame.data
 
     return router
 

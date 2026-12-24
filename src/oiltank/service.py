@@ -244,6 +244,7 @@ class Service:
             Aligner(calibration.anchor, calibration.anchor_patch)  # the reference must be usable
         except (OSError, FrameDecodeError) as e:
             raise CalibrationError(f"cannot use the reference frame: {e}") from e
+        _ = calibration.background_pixels
         calibration.save(self._calibration_path)
         self._load_calibration()
         log.info("calibration saved; reloaded it and replayed history with it")
