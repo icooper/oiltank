@@ -156,8 +156,9 @@ flowchart LR
     - Levels are recomputed with the current calibration from `t` carried onto the current
       epoch, and the filter is replayed from before the range.
     - Archive records are joined to history rows by timestamp, which gives a record its epoch.
-    - Gauge-over-time tiles are one PNG per UTC day, cached in memory under a version naming
-      their inputs. The client fetches them with `?v=<version>`, which makes them immutable.
+    - The gauge-over-time chart uses one server-rendered PNG for the visible range, sampled at
+      the chart's width. Projected strip columns are cached in memory for panning and zooming.
+      The inspector lists archive records for the selected reading's UTC day on demand.
   - **Calibration editing** (`calibration_api.py`):
     - The browser keeps a draft of the points (`draft.js`). The server turns readings and
       deliveries into points with `calibrate.with_point`, previews the draft, and saves it.

@@ -192,6 +192,26 @@ def _band_shift(a: np.ndarray, b: np.ndarray) -> int:
     return max(range(0, 60), key=score)
 
 
+def test_range_tile_lines_strips_up_with_time(client: TestClient) -> None:
+    # Two days at 15 minutes per pixel. The first strip is at 03:00 on day two.
+    params = {"start": "2026-10-12T00:00:00Z", "end": "2026-10-14T00:00:00Z", "width": "192"}
+    response = client.get("/api/kymograph.png", params=params)
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/png"
+    image = cv2.imdecode(np.frombuffer(response.content, np.uint8), cv2.IMREAD_UNCHANGED)
+    assert image is not None and image.shape == (256, 192, 4)
+    np.testing.assert_array_equal(np.flatnonzero(image[:, :, 3].any(axis=0)), np.arange(108, 116))
+    shift = _band_shift(image[:, 108, 0].astype(float), image[:, 115, 0].astype(float))
+    assert shift > 20
+
+
+@pytest.mark.parametrize("width", [0, 1601])
+def test_range_tile_bounds_image_width(client: TestClient, width: int) -> None:
+    assert (
+        client.get("/api/kymograph.png", params={**RANGE, "width": str(width)}).status_code == 422
+    )
+
+
 def test_unknown_days_and_records(client: TestClient) -> None:
     assert client.get("/api/archive/days/2026-13-45").status_code == 404
     assert client.get("/api/archive/days/../etc").status_code == 404

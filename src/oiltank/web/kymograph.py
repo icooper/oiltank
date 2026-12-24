@@ -5,7 +5,8 @@ as a step up.
 Each strip's rows are resampled onto one grid of ``t`` (the current axis, with its margins), using
 the record's own row-to-``t`` mapping carried onto the current axis. So the band stays put across
 axis edits and rebases. Each column is stretched to its own contrast, which evens out daylight and
-IR. The core is pure; :class:`DayTiles` reads the strips and keeps a PNG per day.
+IR. The time-range image samples only the strips that can contribute pixels at the requested
+width. :class:`DayTiles` also provides the individual UTC day images.
 """
 
 import hashlib
@@ -13,6 +14,8 @@ import threading
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -104,14 +107,62 @@ def record_column(record: ArchiveRecord, carry: Carry, grid: Grid) -> Column | N
         or meta.strip_t_last_row is None
     ):
         return None
-    pixels = cv2.imread(str(record.strip_path), cv2.IMREAD_GRAYSCALE)
+    a, b = carry
+    return _read_column(
+        record.strip_path,
+        cal.disc.width,
+        cal.axis.half_width,
+        a * meta.strip_t_first_row + b,
+        a * meta.strip_t_last_row + b,
+        grid,
+    )
+
+
+@lru_cache(maxsize=4096)
+def _read_column(
+    path: Path, disc_width: float, half_width: float, t_first: float, t_last: float, grid: Grid
+) -> Column | None:
+    """Reuse the projected strip across pans, zooms and live updates."""
+    pixels = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
     if pixels is None:
         return None
-    a, b = carry
-    values = profile(
-        np.asarray(pixels, np.uint8), band(cal.disc.width, cal.axis.half_width, pixels.shape[1])
-    )
-    return resample(values, a * meta.strip_t_first_row + b, a * meta.strip_t_last_row + b, grid)
+    values = profile(np.asarray(pixels, np.uint8), band(disc_width, half_width, pixels.shape[1]))
+    return resample(values, t_first, t_last, grid)
+
+
+def range_tile(
+    records: Sequence[ArchiveRecord],
+    carry_of: Callable[[ArchiveRecord], Carry],
+    grid: Grid,
+    start: float,
+    end: float,
+    width: int,
+    interval: float,
+) -> NDArray[np.uint8]:
+    """A time-aligned BGRA image, with transparent gaps between groups of readings.
+
+    Each pixel uses the latest reading before its right edge. A reading covers at most three
+    typical intervals, and the last one covers one interval. Only sampled strips are decoded.
+    """
+    image = np.zeros((grid.rows, width, 4), np.uint8)
+    if not records:
+        return image
+
+    times = np.array([r.meta.ts.timestamp() for r in records])
+    gaps = np.diff(times)
+    gaps = gaps[gaps > 0]
+    typical = min(interval, float(np.median(gaps))) if len(gaps) else interval
+    expires = times + 3 * typical
+    expires[-1] = times[-1] + typical
+
+    edges = np.linspace(start, end, width + 1)
+    selected = np.searchsorted(times, edges[1:], side="left") - 1
+    visible = (selected >= 0) & (edges[:-1] < expires[selected])
+    indexes, inverse = np.unique(selected[visible], return_inverse=True)
+    samples = [records[i] for i in indexes]
+    columns = [record_column(record, carry_of(record), grid) for record in samples]
+    image[:, visible] = tile(columns, grid.rows)[:, inverse]
+    return image
 
 
 class DayTiles:
