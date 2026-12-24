@@ -21,7 +21,7 @@ import json
 import logging
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -147,6 +147,8 @@ class Archive:
                     meta["strip_row"] = None if best.reading is None else best.reading.row
                     meta["strip_t_first_row"] = float(strip.t_of_row[0])
                     meta["strip_t_last_row"] = float(strip.t_of_row[-1])
+                    if strip.background_corrected:
+                        meta["strip_background_corrected"] = True
 
         meta["calibration"] = {
             "reference_image": calibration.reference_image.as_posix(),
@@ -278,6 +280,7 @@ class RecordMeta(_Meta):
     strip_row: float | None = None
     strip_t_first_row: float | None = None
     strip_t_last_row: float | None = None
+    strip_background_corrected: bool = False
     frame: str | None = None
     calibration: CalibrationSnapshot | None = None
 
@@ -307,7 +310,8 @@ class ArchiveRecord:
         )
         a = frame.alignment if frame is not None else None
         alignment = None if a is None else Alignment(a.dx, a.dy, a.score, a.ok)
-        return strip_for(np.asarray(pixels, dtype=np.uint8), cal.axis, alignment)
+        strip = strip_for(np.asarray(pixels, dtype=np.uint8), cal.axis, alignment)
+        return replace(strip, background_corrected=self.meta.strip_background_corrected)
 
 
 class ArchiveReader:

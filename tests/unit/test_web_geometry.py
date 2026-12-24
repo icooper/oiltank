@@ -6,6 +6,7 @@ import shutil
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import cv2
@@ -22,6 +23,7 @@ from oiltank.history import History
 from oiltank.model import Frame
 from oiltank.pipeline import measure
 from oiltank.readers import GaugeReader
+from oiltank.web import geometry_api
 from oiltank.web.app import create_app
 from oiltank.web.control import FileControl
 from tests.conftest import SAMPLES
@@ -104,7 +106,10 @@ BUMPED = {"kind": "archive", "day": DAY, "key": "040000Z"}
 # ---- frames ---------------------------------------------------------------------------------
 
 
-def test_frames_to_edit_on(client: TestClient) -> None:
+def test_frames_to_edit_on(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        geometry_api, "datetime", SimpleNamespace(now=lambda tz: START.astimezone(tz))
+    )
     body = client.get("/api/frames").json()
     assert body["reference"] == {"name": "frame0.jpg", "url": "api/frames/reference.jpg"}
     assert body["camera"] is False

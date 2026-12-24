@@ -1,11 +1,10 @@
 """The logic behind ``oiltank calibrate``: starting values, checks and edits for a calibration.
 
-Nothing here reads or writes files. The CLI loads frames, calls these functions, and saves the
-result.
+The CLI and web UI load the camera frames and save the resulting calibration.
 """
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 
@@ -13,10 +12,12 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
-from oiltank.calibration import Anchor, Axis, Calibration, CalibrationPoint, Disc
+from oiltank.background import bright_residual, match_exposure
+from oiltank.calibration import Anchor, Axis, Calibration, CalibrationError, CalibrationPoint, Disc
 from oiltank.geometry import Aligner, rectify
 from oiltank.model import Alignment, Frame, GrayImage
 from oiltank.pipeline import BurstParams
+from oiltank.readers import ReaderConfig, build_reader
 from oiltank.readers.classical import ClassicalReader
 
 # Starting proportions, relative to the axis length, taken from the sample gauge. They are only a
@@ -213,6 +214,65 @@ def _mode(values: NDArray[np.float64], tol: float) -> float:
     return float(values[int(np.argmax(counts))])
 
 
+def make_background(calibration: Calibration, reference: Frame, other: Frame) -> GrayImage:
+    """Combine two aligned frames whose discs are far enough apart to uncover the whole gauge."""
+    for frame in (reference, other):
+        calibration.check_frame_size(frame.size)
+    x, y, w, h = calibration.anchor.rect
+    aligner = Aligner(calibration.anchor, reference.gray[y : y + h, x : x + w])
+    shift = aligner.locate(other.gray)
+    if not shift.ok:
+        raise CalibrationError("the second frame could not be aligned to the reference")
+
+    axis = calibration.axis
+    ref_strip = rectify(reference.gray, axis)
+    other_strip = rectify(other.gray, axis, shift)
+    ref, second = ref_strip.pixels, other_strip.pixels
+    gain, offset = match_exposure(second, ref)
+
+    # Locate the disc in each direction of subtraction. This avoids using the reflection as
+    # one of the positions when it happens to beat the disc in the uncorrected reader.
+    reader = ClassicalReader(calibration.disc)
+    ref_residual = bright_residual(ref, second, gain, offset)
+    other_residual = bright_residual(second, ref, 1 / gain, -offset / gain)
+    a = reader.read(replace(ref_strip, pixels=ref_residual, background_corrected=True))
+    b = reader.read(replace(other_strip, pixels=other_residual, background_corrected=True))
+    if a.row is None or b.row is None or min(a.confidence, b.confidence) < 0.5:
+        raise CalibrationError(
+            "could not find the disc in both frames; choose a clearer second frame"
+        )
+
+    separation = abs(a.row - b.row) * ref_strip.px_per_row
+    clearance = 0.6 * calibration.disc.height
+    if separation <= 2 * clearance + 2:
+        raise CalibrationError(
+            "the disc positions overlap; choose a frame with the disc farther away"
+        )
+
+    # Blend through the gap between the discs, using each frame only on the side that its
+    # disc leaves uncovered. Keep the original frame size so later axis edits can re-rectify it.
+    top_x, top_y = axis.point(ref_strip.t_at(min(a.row, b.row)))
+    ux = (axis.bottom[0] - axis.top[0]) / axis.length
+    uy = (axis.bottom[1] - axis.top[1]) / axis.length
+    width, height = reference.size
+    cols = (np.arange(width, dtype=np.float32) - top_x) * ux
+    rows = (np.arange(height, dtype=np.float32) - top_y) * uy
+    ref_weight = np.clip((rows[:, None] + cols - clearance) / (separation - 2 * clearance), 0, 1)
+    if a.row > b.row:
+        ref_weight = 1 - ref_weight
+    transform = np.array([[1, 0, shift.dx], [0, 1, shift.dy]], dtype=np.float64)
+    aligned = cv2.warpAffine(
+        other.gray,
+        transform,
+        (width, height),
+        flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+    matched = np.clip(aligned.astype(np.float32) * gain + offset, 0, 255)
+    combined = ref_weight * reference.gray + (1 - ref_weight) * matched
+    return np.asarray(np.rint(combined), dtype=np.uint8)
+
+
 def scan_disc_sizes(
     frames: Sequence[Frame],
     calibration: Calibration,
@@ -234,12 +294,13 @@ def scan_disc_sizes(
     widths = tuple(round(float(centre.width * f), 1) for f in factors)
     heights = tuple(round(float(centre.height * f), 1) for f in factors)
 
+    processor = build_reader(ReaderConfig(), calibration)
     strips = []
     for frame in frames:
         calibration.check_frame_size(frame.size)
         alignment = aligner.locate(frame.gray)
         if alignment.ok:
-            strips.append(rectify(frame.gray, calibration.axis, alignment))
+            strips.append(processor.prepare(rectify(frame.gray, calibration.axis, alignment)))
     if not strips:
         raise ValueError("none of the frames could be aligned to the anchor")
     majority = len(strips) // 2 + 1
@@ -338,6 +399,7 @@ def shifted(calibration: Calibration, dx: float, dy: float, reference: Path) -> 
     x, y, w, h = an.rect
     return calibration.updated(
         reference_image=reference,
+        background_image=None,
         axis=ax.updated(
             top=(ax.top[0] + dx, ax.top[1] + dy), bottom=(ax.bottom[0] + dx, ax.bottom[1] + dy)
         ),

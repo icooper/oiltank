@@ -26,6 +26,9 @@ anchor:
   search: 48
   min_score: 0.6
   recalibrate_shift: 20.0
+# Estimated positions of the printed 0%, 25%, 50%, 75%, 100% marks on frame0.jpg.
+# Measured along the axis at about y = 1185, 1151, 1117, 1083, 1048 px.
+glass_marks: [-0.086, 0.138, 0.362, 0.586, 0.816]
 # One point, so the scale also takes E as the bottom of travel (t = 0).
 points:
   - {at: [2168.0, 1047.5], fraction: 0.98, note: '2026-10-13: owner reports ~98%, a week after a fill'}

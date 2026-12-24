@@ -19,6 +19,11 @@ export function stripRow(t, first, last, rows) {
   return ((t - first) / (last - first)) * (rows - 1);
 }
 
+/** The axis position at a fractional row, using the strip's first and last pixel centres. */
+export function stripT(row, first, last, rows) {
+  return first + (row / (rows - 1)) * (last - first);
+}
+
 /**
  * The disc outline's rotation, in radians clockwise on screen, for an axis from `bottom` to
  * `top` (`[x, y]`, y down): 0 when the axis is vertical. Mirrors `oiltank.annotate._disc_box`.
@@ -204,4 +209,16 @@ export function onAxis(axis, p) {
   const dy = axis.top[1] - by;
   const t = ((p[0] - bx) * dx + (p[1] - by) * dy) / (dx * dx + dy * dy || 1);
   return { t, at: alongAxis(axis, t) };
+}
+
+/** The ellipse's rim along its short axis. Positive rim is toward the bottom of travel. */
+export function discRimOffset({ axis, disc }) {
+  const angle = discAngle(axis.top, axis.bottom);
+  return [-Math.sin(angle), Math.cos(angle)].map((v) => v * disc.height / 2);
+}
+
+/** The calibration stores the disc centre. Place it so the selected rim meets the image mark. */
+export function centerFromMark(geometry, mark) {
+  const [dx, dy] = discRimOffset(geometry);
+  return onAxis(geometry.axis, [mark[0] - dx, mark[1] - dy]).at;
 }

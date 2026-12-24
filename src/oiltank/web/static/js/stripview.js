@@ -6,9 +6,11 @@
 import { sized } from "./canvas.js";
 import { mergeLabels } from "./geometry.js";
 
-const GUTTER = 58;
+export const STRIP_GUTTER = 58;
+export const STRIP_COLS = 128;
 const GAP = 8;
 const SCORES = 56;
+export const STRIP_CHROME = STRIP_GUTTER + GAP + SCORES;
 
 /**
  * Draw on `canvas` at `scale` (1 = one pixel per strip pixel). `img` is the strip image (or
@@ -18,13 +20,13 @@ const SCORES = 56;
 export function drawStrip(canvas, img, d, curve, c, scale = 1.5) {
   const rows = (d && d.rows) || 256;
   const h = Math.round(rows * scale);
-  const w = Math.round(128 * scale);
-  const ctx = sized(canvas, GUTTER + w + GAP + SCORES, h);
+  const w = Math.round(STRIP_COLS * scale);
+  const ctx = sized(canvas, STRIP_CHROME + w, h);
   ctx.fillStyle = c.empty;
-  ctx.fillRect(GUTTER, 0, w, h);
+  ctx.fillRect(STRIP_GUTTER, 0, w, h);
   if (img) {
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(img, GUTTER, 0, w, h);
+    ctx.drawImage(img, STRIP_GUTTER, 0, w, h);
   }
   if (!d) return;
   const y = (row) => (row + 0.5) * scale;
@@ -38,18 +40,18 @@ export function drawStrip(canvas, img, d, curve, c, scale = 1.5) {
   ctx.strokeStyle = c.mark;
   for (const m of marks) {
     ctx.beginPath();
-    ctx.moveTo(GUTTER, m.y);
-    ctx.lineTo(GUTTER + w, m.y);
+    ctx.moveTo(STRIP_GUTTER, m.y);
+    ctx.lineTo(STRIP_GUTTER + w, m.y);
     ctx.stroke();
   }
   ctx.setLineDash([]);
   ctx.fillStyle = c.muted;
-  for (const m of mergeLabels(marks, 12)) ctx.fillText(m.label, GUTTER - 6, m.y);
+  for (const m of mergeLabels(marks, 12)) ctx.fillText(m.label, STRIP_GUTTER - 6, m.y);
   ctx.fillStyle = c.warn;
   for (const f of d.frames || []) {
     if (f.row == null) continue;
     ctx.beginPath();
-    ctx.arc(GUTTER + w - 6, y(f.row), 3, 0, 2 * Math.PI);
+    ctx.arc(STRIP_GUTTER + w - 6, y(f.row), 3, 0, 2 * Math.PI);
     ctx.fill();
   }
   if (d.disc_row != null) {
@@ -57,8 +59,8 @@ export function drawStrip(canvas, img, d, curve, c, scale = 1.5) {
     ctx.strokeStyle = d.problem || d.level == null ? c.warn : c.accent;
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(GUTTER, y(d.disc_row));
-    ctx.lineTo(GUTTER + w, y(d.disc_row));
+    ctx.moveTo(STRIP_GUTTER, y(d.disc_row));
+    ctx.lineTo(STRIP_GUTTER + w, y(d.disc_row));
     ctx.stroke();
     ctx.lineWidth = 1;
   }
@@ -67,7 +69,7 @@ export function drawStrip(canvas, img, d, curve, c, scale = 1.5) {
     if (values.length) {
       const lo = Math.min(...values);
       const span = Math.max(1e-6, Math.max(...values) - lo);
-      const x0 = GUTTER + w + GAP;
+      const x0 = STRIP_GUTTER + w + GAP;
       ctx.strokeStyle = c.fg;
       ctx.beginPath();
       let pen = false;

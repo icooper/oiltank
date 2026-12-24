@@ -5,6 +5,7 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, ConfigDict
 
 from oiltank.calibration import Calibration
+from oiltank.geometry import rectify
 from oiltank.model import GaugeStrip, Reading
 
 
@@ -17,6 +18,10 @@ class GaugeReader(Protocol):
 
     @property
     def name(self) -> str: ...
+
+    def prepare(self, strip: GaugeStrip) -> GaugeStrip:
+        """Return the pixels the reader will score, and the archive will keep."""
+        ...
 
     def read(self, strip: GaugeStrip) -> Reading: ...
 
@@ -33,4 +38,6 @@ def build_reader(config: ReaderConfig, calibration: Calibration) -> GaugeReader:
         case "classical":
             from oiltank.readers.classical import ClassicalReader
 
-            return ClassicalReader(calibration.disc)
+            gray = calibration.background_pixels
+            background = None if gray is None else rectify(gray, calibration.axis).pixels
+            return ClassicalReader(calibration.disc, background=background)

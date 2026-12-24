@@ -5,11 +5,13 @@ saves it (keeping the previous file as ``.bak``) unless ``--dry-run`` is given.
 """
 
 import errno
+import hashlib
 from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 from typing import Annotated, Any
 
+import cv2
 import typer
 from pydantic import ValidationError
 
@@ -22,6 +24,7 @@ from oiltank.calibrate import (
     default_disc,
     default_half_width,
     find_shift,
+    make_background,
     scan_disc_sizes,
     shifted,
     warnings,
@@ -626,6 +629,60 @@ def point(
             "conflicting point with --remove first"
         )
     _finish(updated, calibration_path, frames, dry_run=dry_run, diagnostic=diagnostic)
+
+
+@app.command()
+def background(
+    image: OneImage = None,
+    camera: OneCamera = False,
+    remove: Annotated[
+        bool, typer.Option("--remove", help="Stop applying the saved background correction.")
+    ] = False,
+    calibration_path: CalibrationPath = None,
+    dry_run: DryRun = False,
+) -> None:
+    """Remove stationary reflections using the reference and a frame at a different level."""
+    path = calibration_file(calibration_path)
+    calibration = load_calibration(path)
+    if remove:
+        if image is not None or camera:
+            fail("--remove does not take an image")
+        updated = calibration.updated(background_image=None)
+    else:
+        reference = load_frames([calibration.reference_path])[0]
+        other = _one_frame(image, camera)
+        try:
+            pixels = make_background(calibration, reference, other)
+        except CalibrationError as e:
+            fail(str(e), 1)
+        ok, encoded = cv2.imencode(".png", pixels, [cv2.IMWRITE_PNG_COMPRESSION, 3])
+        if not ok:
+            fail("could not encode the background image")
+        data = encoded.tobytes()
+        name = Path(f"background-{hashlib.sha256(data).hexdigest()[:16]}.png")
+        updated = calibration.updated(background_image=name)
+        updated.use_reference(reference.gray)
+        updated.use_background(pixels)
+        for label, frame in (("reference", reference), ("second frame", other)):
+            m = _measure(updated, [frame])
+            if m.position is None or not m.ok:
+                fail(f"could not verify the corrected disc position in the {label}", 1)
+            x, y = m.position
+            typer.echo(f"{label}: disc at ({x:.1f}, {y:.1f}) px, confidence {m.confidence:.2f}")
+        if not dry_run:
+            try:
+                save_reference(path.parent, name, data)
+            except OSError as e:
+                fail(f"cannot write the background image: {e}")
+        typer.echo(f"background image: {path.parent / name}")
+    if dry_run:
+        typer.echo("dry run: not saved")
+        return
+    try:
+        updated.save(path)
+    except OSError as e:
+        fail(f"cannot save {path}: {e}")
+    typer.echo(f"saved {path}")
 
 
 @app.command()

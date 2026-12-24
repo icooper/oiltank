@@ -30,6 +30,7 @@ run the tests or make changes, see [CONTRIBUTING.md](CONTRIBUTING.md).
   - [Checking a calibration](#checking-a-calibration)
   - [Points (the scale)](#points-the-scale)
   - [Disc size](#disc-size)
+  - [Background correction](#background-correction)
   - [After the camera moves](#after-the-camera-moves)
   - [The file](#the-file)
 - [Home Assistant](#home-assistant)
@@ -290,12 +291,6 @@ The service can also serve a web page. It has two views:
 
   Levels are always worked out with the current calibration, so after you recalibrate, the
   whole history shows the new levels.
-- **Calibration:** the calibration points (see [Points](#points-the-scale)). Change or remove
-  them here, or add them two ways:
-  - **From a reading:** stop on a reading in History where you know what the gauge showed, say
-    from a dipstick or a look at the gauge, and use **This reading was … %**.
-  - **From a delivery:** pick a refill and enter the amount on its ticket. The level before the
-    refill plus the delivered amount is what the gauge should have read after it.
 
 - **Gauge:** where the gauge is in the frame, the same things `oiltank calibrate` sets up.
   - On a frame you choose (the reference, a recent full frame, or one grabbed from the camera
@@ -304,26 +299,30 @@ The service can also serve a web page. It has two views:
     anchor can still find camera shifts, and any warnings. Below the frame is the strip the
     reader gets with your settings, where it put the disc, and its score for every row, as in
     the History inspector.
-  - **F and E:** drag the tabs left of the F and E marks along the axis, or type their positions
-    under **Numbers**, to set where the gauge reads full and empty. Each becomes a calibration
-    point (see [Points](#points-the-scale)); moving one also pins the other where it was, so the
-    rest of the scale stays put. **Numbers** shows where each is, along the axis (in the same
-    units as the reading's position) and in frame pixels, and what puts it there: a point, the
-    end of travel, or the scale through the two nearest points, extended. The reading only
-    changes between the points either side of the disc, so with a point at the disc, moving F
-    or E doesn't change that frame's reading.
+  - **Sight-glass scale:** drag the 100%, 75%, 50%, 25% and 0% handles on the strip to the disc
+    centre for each level. The guides extend across the score graph to line up with its peak.
+    Use the arrow keys to nudge a focused handle. **Show glass markings** reveals the camera pixels when
+    background correction hides them. The score graph continues to use the corrected strip.
+    Moving a handle or choosing **Use these five marks** sets up a draft with those readings
+    along the strip's axis. The sample calibration
+    includes estimated positions for its reference image. Other calibrations start from their
+    existing scale unless they specify `glass_marks`, the five printed positions from 0% to
+    100% in axis units.
   - **Changes are only a try-out until you press Save.** Pick other frames to test them on:
     the saved calibration's reading is shown beside yours, and its geometry is drawn faintly
     under your changes. **Back to saved** undoes them.
   - **Disc size** scans sizes around yours and shows which read the disc in the same place.
     Click one to use it.
+  - When [background correction](#background-correction) is configured, the strip and its
+    score graph show the corrected pixels the reader uses to locate the disc.
   - **After the camera has moved,** pick a frame from after the move and use **Find the
     camera's shift**, then **Make this frame the reference**. This is `oiltank calibrate
     rebase`. Unlike other changes, it's saved straight away, and on its own, so your readings
     keep their places.
 
-  Changes stay a draft, with a preview of the last 30 days, until you **Save**. The service then
-  uses them at once: it replays the history with them, updates Home Assistant and, if you tick
+  **The last 30 days** chart in Gauge compares the draft with the saved calibration. Choose
+  **Review** in the draft bar to jump to the chart. Changes stay a draft until you **Save**.
+  The service then uses them at once: it replays the history with them, updates Home Assistant and, if you tick
   the box, takes a reading. If the calibration file changed in the meantime, for example through
   `oiltank calibrate`, the save is refused rather than overwriting it.
 
@@ -473,6 +472,7 @@ In the container it lives at `/data/calibration.yaml`, which is also the default
 | `calibrate show` | Prints a report, checks the calibration, reads the gauge, and can write the diagnostic image. |
 | `calibrate point` | Records what the gauge reads now, from a reading you trust. |
 | `calibrate axis` / `disc` / `anchor` | Adjusts one part of the calibration. |
+| `calibrate background` | Builds a disc-free background to subtract stationary reflections. |
 | `calibrate rebase` | Follows the camera after it has been bumped. |
 
 Commands that change the calibration print the same report as `show` for the result, then save it.
@@ -623,6 +623,25 @@ low confidence. `init` runs the same scan from a starting guess. `calibrate disc
 the size directly. The report shows how far the size can be off before the reading moves, and
 notes any other position that several sizes agree on. That position is something you don't want
 the reader to find, so check in the diagnostic image which one the green outline is on.
+
+### Background correction
+
+When a stationary reflection competes with the disc, use a frame where the disc is at a
+different height from the reference. The two disc positions need to leave a gap between
+their outlines once aligned.
+
+```sh
+oiltank calibrate background --image /data/lower-disc.jpg
+```
+
+The command aligns the two frames, combines the portions where the disc is absent, and saves the
+result as a lossless PNG alongside the calibration. The reader matches its brightness to each
+aligned strip and scores the bright detail left after subtraction. Gauge and the reading archive
+show the strip the reader scored. Reflections that move or change shape may still be visible.
+
+Use `--camera` to capture the second image, `--dry-run` to check the positions found in both
+images, or `oiltank calibrate background --remove` to turn off subtraction. Rebuild the background
+after changing the reference frame with `rebase`.
 
 ### After the camera moves
 

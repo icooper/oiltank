@@ -3,19 +3,16 @@
 // camera moved. Changes go into the shared draft, saved from the bar like the points.
 
 import { getJSON, postJSON } from "./api.js";
+import { CalibrationPreview } from "./calibration.js";
 import { colors } from "./canvas.js";
-import { draft, geometryOf, hasEnd, setEnd } from "./draft.js";
-import { endText, reason } from "./format.js";
-import { alongAxis, onAxis } from "./geometry.js";
+import { draft, geometryOf, GLASS_LEVELS, glassLabel, glassPoints, moveGlassPoint, stripPoints } from "./draft.js";
+import { reason } from "./format.js";
 import { drawHeatmap } from "./heatmap.js";
-import { drawStrip } from "./stripview.js";
+import { StripEditor } from "./strip-editor.js";
 import { Viewer } from "./viewer.js";
 
 const CHECK_MS = 250;
-const STRIP_SCALE = 1.5; // as in the History inspector
 const REFERENCE = { kind: "reference" };
-const ENDS = [["g-full", "F", 1], ["g-empty", "E", 0]]; // input, mark, reading
-
 const replaced = (list, i, value) => list.map((v, j) => (j === i ? value : v));
 
 /** The geometry inputs: id → [read from the geometry, the change for a new value]. */
@@ -57,6 +54,8 @@ export class GaugeView {
     this.root = root;
     this.q = (sel) => root.querySelector(sel);
     this.viewer = new Viewer(this.q("#g-canvas"));
+    this.preview = new CalibrationPreview(this.q("#calibration-preview"));
+    this.strip = new StripEditor(this.q("#g-scale"), (point) => this.moveMark(point));
     this.options = [];
     this.grabs = [];
     this.frame = REFERENCE;
@@ -77,9 +76,10 @@ export class GaugeView {
       draft.setGeometry(e.detail);
     });
     this.viewer.addEventListener("fit", () => this.fit());
-    this.viewer.addEventListener("end", (e) => this.moveEnd(e.detail));
-    this.viewer.addEventListener("end-move", (e) => this.showMovingEnd(e.detail));
     this.q("#g-fit").addEventListener("click", () => this.fit());
+    this.q("#g-fit-strip").addEventListener("click", () => this.fit(false));
+    this.q("#g-use-marks").addEventListener("click", () => this.updateMarks(() =>
+      stripPoints(this.glassPoints, draft.geometry.axis)));
     this.q("#g-frame").addEventListener("change", (e) => this.select(this.options[Number(e.target.value)].ref));
     this.q("#g-grab").addEventListener("click", () => this.grab());
     this.q("#g-scan").addEventListener("click", () => this.scan());
@@ -93,18 +93,15 @@ export class GaugeView {
         if (Number.isFinite(value)) draft.setGeometry(change(draft.geometry, value));
       });
     }
-    for (const [id, , fraction] of ENDS) {
-      this.q(`#${id}`).addEventListener("change", (e) => {
-        const t = Number(e.target.value);
-        if (e.target.value !== "" && Number.isFinite(t)) this.moveEnd({ fraction, at: alongAxis(draft.geometry.axis, t) });
-      });
-    }
     draft.addEventListener("change", () => {
       if (this.root.hidden || !draft.geometry) return;
+      if (this.strip.geometry !== draft.geometry) this.viewer.setResult(null);
       if (!this.dragging) this.viewer.setGeometry(draft.geometry);
       this.showState();
+      this.showMarks();
       this.fillInputs();
       this.scheduleCheck();
+      this.preview.schedule();
     });
     draft.addEventListener("saved", () => {
       if (!this.root.hidden && !this.rebasing) this.loadFrames(); // the reference may be new
@@ -122,11 +119,14 @@ export class GaugeView {
     const readOnly = draft.readOnly;
     this.viewer.editable = !readOnly;
     for (const input of this.root.querySelectorAll("#g-form input")) input.disabled = readOnly;
+    this.q("#g-mark-hint").hidden = readOnly;
     this.q("#g-rebase-save").hidden = true;
     this.viewer.setGeometry(draft.geometry);
     this.showState();
+    this.showMarks();
     this.fillInputs();
     this.layout();
+    this.preview.schedule();
     await this.loadFrames();
   }
 
@@ -136,49 +136,39 @@ export class GaugeView {
     this.viewer.resize(stage.clientWidth, stage.clientHeight);
     if (!this.fitted && draft.geometry) {
       this.fitted = true;
-      this.fit();
+      this.fit(false);
     }
   }
 
-  fit() {
-    if (draft.geometry) this.viewer.fit(this.viewer.gaugeRect());
+  fit(includeAnchor = true) {
+    if (draft.geometry) this.viewer.fit(this.viewer.gaugeRect(includeAnchor));
   }
 
-  /** Set where the gauge reads full (`fraction` 1) or empty (0): a calibration point there. The
-   * other end is pinned where it is now, if it isn't a point already, so the rest of the scale
-   * stays put. */
-  moveEnd({ fraction, at }) {
-    const today = new Date().toISOString().slice(0, 10);
-    const name = fraction === 1 ? "F" : "E";
-    let points = draft.points;
-    const other = 1 - fraction;
-    const otherMark = this.viewer.endMarks().find((m) => m.fraction === other);
-    if (!hasEnd(points, other) && otherMark) {
-      points = setEnd(points, other, otherMark.at, `${today}: ${other === 1 ? "F" : "E"} kept where it was, set in the Gauge tab`);
+  moveMark({ fraction, t }) {
+    this.updateMarks(() => moveGlassPoint(this.glassPoints, draft.geometry.axis, fraction, t),
+      `${glassLabel(fraction)} moved.`);
+  }
+
+  updateMarks(change, confirmation = "") {
+    if (draft.readOnly) return;
+    const message = this.q("#g-mark-status");
+    try {
+      draft.set(change());
+      message.textContent = confirmation;
+    } catch (error) {
+      this.showMarks();
+      message.textContent = error.message;
     }
-    points = setEnd(points, fraction, at, `${today}: ${name} set in the Gauge tab`);
-    draft.set(points);
   }
 
-  /** Where F and E are along the axis (from a check's `marks`, or none), and what puts them
-   * there. */
-  showEnds(marks) {
-    const out = [];
-    for (const [id, label] of ENDS) {
-      const mark = marks && marks.find((m) => m.label === label);
-      const input = this.q(`#${id}`);
-      if (document.activeElement !== input) input.value = mark ? mark.t.toFixed(3) : "";
-      if (mark) out.push(line(endText(mark)));
-    }
-    this.q("#g-ends").replaceChildren(...out);
-  }
-
-  /** F or E where it's being dragged to, until the drop is checked. */
-  showMovingEnd({ fraction, at }) {
-    const marks = (this.viewer.result && this.viewer.result.marks) || [];
-    const label = fraction === 1 ? "F" : "E";
-    const moving = { label, at, t: onAxis(draft.geometry.axis, at).t };
-    this.showEnds(marks.map((m) => (m.label === label ? moving : m)));
+  showMarks() {
+    const usingMarks = draft.points.length === GLASS_LEVELS.length &&
+      GLASS_LEVELS.every((f) => draft.points.some((p) => p.fraction === f));
+    this.glassPoints = glassPoints(draft.points, draft.geometry, draft.calibration.glass_marks);
+    this.strip.setModel(draft.geometry, this.glassPoints, draft.readOnly);
+    this.q("#g-use-marks").hidden = draft.readOnly || usingMarks;
+    this.q("#g-mark-defaults").hidden = draft.readOnly || usingMarks;
+    this.q("#g-mark-status").textContent = "";
   }
 
   /** Say whether this is the saved calibration or a try-out, and draw the saved geometry faintly
@@ -247,8 +237,8 @@ export class GaugeView {
     const i = this.options.findIndex((o) => JSON.stringify(o.ref) === JSON.stringify(ref));
     if (i < 0) return;
     this.q("#g-frame").value = String(i);
-    this.viewer.setResult(null);
     this.viewer.setImage(this.options[i].url);
+    this.strip.clear();
     this.rebaseResult = null;
     this.q("#g-rebase").hidden = ref.kind === "reference";
     this.q("#g-rebase-text").textContent = "";
@@ -280,6 +270,7 @@ export class GaugeView {
 
   scheduleCheck() {
     clearTimeout(this.checkTimer);
+    this.generation += 1; // ignore a check from before this edit, even during the debounce
     this.checkTimer = setTimeout(() => this.check(), CHECK_MS);
   }
 
@@ -293,30 +284,11 @@ export class GaugeView {
       ]);
       if (generation !== this.generation) return; // a newer check is on its way
       this.viewer.setResult(result.valid ? result : null);
-      this.showEnds(result.valid ? result.marks : null);
       this.showResult(result, saved);
-      this.showStrip(result.valid ? result : null, generation);
+      this.strip.setResult(result.valid ? result : null);
     } catch (error) {
       if (generation === this.generation) this.q("#g-result").replaceChildren(line(error.message, "bad"));
     }
-  }
-
-  /** The strip the reader got with the draft on this frame, and its score per row. */
-  showStrip(result, generation) {
-    const canvas = this.q("#g-strip");
-    const c = colors();
-    const strip = result && result.strip;
-    if (!strip) {
-      drawStrip(canvas, null, null, null, c, STRIP_SCALE);
-      return;
-    }
-    const r = result.reading;
-    const d = { rows: strip.rows, ticks: strip.ticks, frames: [], disc_row: strip.disc_row, problem: r.problem, level: r.level };
-    const img = new Image();
-    img.onload = () => {
-      if (generation === this.generation) drawStrip(canvas, img, d, { scores: strip.scores }, c, STRIP_SCALE);
-    };
-    img.src = strip.png;
   }
 
   /** The saved calibration's check of `frame` (kept: it only changes when the saved one does). */

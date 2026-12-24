@@ -175,6 +175,7 @@ class FileControl:
             Aligner(calibration.anchor, calibration.anchor_patch)  # the reference must be usable
         except (OSError, FrameDecodeError) as e:
             raise CalibrationError(f"cannot use the reference frame: {e}") from e
+        _ = calibration.background_pixels
         calibration.save(path)
         return calibration_etag(path)
 

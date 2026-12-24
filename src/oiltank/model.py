@@ -52,6 +52,7 @@ class GaugeStrip:
     to_frame: NDArray[np.float64]
     px_per_row: float
     px_per_col: float
+    background_corrected: bool = False
 
     @property
     def rows(self) -> int:

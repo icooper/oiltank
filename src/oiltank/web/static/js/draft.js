@@ -3,6 +3,7 @@
 // The server works out new points and checks the draft; this keeps it.
 
 import { ApiError, getJSON, postJSON } from "./api.js";
+import { alongAxis, centerFromMark, onAxis } from "./geometry.js";
 
 const KEY = "oiltank-draft";
 
@@ -12,20 +13,64 @@ export function samePoints(a, b) {
 }
 
 const GEOMETRY = ["axis", "disc", "anchor"];
-const SAME_POINT = 0.005; // points this close in reading are the same point (as the server has it)
+export const GLASS_LEVELS = [0, 0.25, 0.5, 0.75, 1];
+export const glassLabel = (fraction) => `${100 * fraction}%`;
 
-/** `points` with the point for reading `fraction` (0 for E, 1 for F) put `at` a position
- * (reference px), replacing any point for the same reading. */
-export function setEnd(points, fraction, at, note) {
-  const kept = points.filter((p) => Math.abs(p.fraction - fraction) >= SAME_POINT);
-  const round = (v) => Math.round(v * 10) / 10;
-  // In order of reading, which is also their order up the gauge.
-  return [...kept, { at: at.map(round), fraction, note }].sort((a, b) => a.fraction - b.fraction);
+export const pointPosition = (axis, point) => point.t ?? onAxis(axis, point.at).t;
+
+/** Positions and levels for the scale, including travel defaults as in Calibration.scale_points. */
+function scalePoints(points, axis) {
+  const scale = points.map((p) => ({ fraction: p.fraction, t: pointPosition(axis, p) }));
+  const empty = { fraction: 0, t: 0 };
+  const full = { fraction: 1, t: 1 };
+  if (!scale.length) return [empty, full];
+  if (scale.length === 1) scale.push(scale[0].fraction >= 0.5 ? empty : full);
+  return scale.sort((a, b) => a.fraction - b.fraction);
 }
 
-/** Whether `points` set the reading `fraction` themselves (rather than leaving it to the scale). */
-export function hasEnd(points, fraction) {
-  return points.some((p) => Math.abs(p.fraction - fraction) < SAME_POINT);
+function inOrder(scale) {
+  return scale.every((p, i) => i === 0 || (p.fraction > scale[i - 1].fraction && p.t > scale[i - 1].t));
+}
+
+/** Five editable points. Start from the printed marks when known, or from the current scale. */
+export function glassPoints(points, geometry, marks) {
+  const { axis } = geometry;
+  if (marks) {
+    const seeded = GLASS_LEVELS.map((fraction, i) =>
+      points.find((p) => p.fraction === fraction) ||
+      { fraction, at: centerFromMark(geometry, alongAxis(axis, marks[i])), note: "Sight-glass mark" },
+    );
+    if (inOrder(scalePoints(seeded, axis))) return seeded;
+  }
+  const scale = scalePoints(points, axis);
+  if (!inOrder(scale)) return GLASS_LEVELS.map((fraction) => ({ fraction, at: alongAxis(axis, fraction) }));
+  return GLASS_LEVELS.map((fraction) => {
+    const existing = points.find((p) => p.fraction === fraction);
+    if (existing) return existing;
+    const next = scale.findIndex((p) => p.fraction >= fraction);
+    const i = next === -1 ? scale.length - 1 : Math.max(1, next);
+    const [a, b] = [scale[i - 1], scale[i]];
+    const t = a.t + (fraction - a.fraction) * (b.t - a.t) / (b.fraction - a.fraction);
+    return { fraction, at: alongAxis(axis, t), note: "Sight-glass mark" };
+  });
+}
+
+/** Store the five disc centres in strip-axis units, as the YAML writer rounds them. */
+export function stripPoints(points, axis) {
+  const updated = points.map((point) => ({
+    t: Math.round(pointPosition(axis, point) * 1000) / 1000,
+    fraction: point.fraction,
+    note: point.note ?? "Sight-glass mark",
+  }));
+  if (!inOrder(scalePoints(updated, axis))) {
+    throw new Error("Keep the marks in order from 100% at the top to 0% at the bottom.");
+  }
+  return updated;
+}
+
+/** Move one mark's disc centre along the strip axis. */
+export function moveGlassPoint(points, axis, fraction, t) {
+  return stripPoints(points.map((point) => point.fraction === fraction ? { ...point, t } : point), axis);
 }
 
 /** The geometry part of a calibration: `{ axis, disc, anchor }`. */
@@ -49,7 +94,6 @@ class Draft extends EventTarget {
     super();
     this.calibration = null; // the saved calibration, as GET api/calibration gives it
     this.points = null;
-    this.positions = null;
     this.geometry = null;
   }
 
@@ -86,15 +130,13 @@ class Draft extends EventTarget {
       kept = null;
     }
     this.points = kept ? kept.points : this.calibration.points;
-    this.positions = kept ? kept.positions : this.calibration.positions;
     this.geometry = kept && kept.geometry ? kept.geometry : geometryOf(this.calibration);
     this.changed();
     return this.calibration;
   }
 
-  set(points, positions = null) {
+  set(points) {
     this.points = points;
-    this.positions = positions;
     this.keep();
   }
 
@@ -107,8 +149,8 @@ class Draft extends EventTarget {
   keep() {
     try {
       if (this.dirty) {
-        const { points, positions, geometry } = this;
-        sessionStorage.setItem(KEY, JSON.stringify({ etag: this.calibration.etag, points, positions, geometry }));
+        const { points, geometry } = this;
+        sessionStorage.setItem(KEY, JSON.stringify({ etag: this.calibration.etag, points, geometry }));
       } else {
         sessionStorage.removeItem(KEY);
       }
@@ -120,25 +162,7 @@ class Draft extends EventTarget {
 
   discard() {
     this.geometry = geometryOf(this.calibration);
-    this.set(this.calibration.points, this.calibration.positions);
-  }
-
-  /** A point where the disc was at the reading at `ts` (Unix seconds), read as `fraction`. */
-  async fromReading(ts, fraction, note) {
-    const body = await postJSON("api/calibration/points/from-reading", {
-      ...this.body, ts: new Date(ts * 1000).toISOString(), fraction, note,
-    });
-    this.set(body.points, body.positions);
-    return body;
-  }
-
-  /** A point after the refill at `fillTs` (ISO), from the amount on its ticket. */
-  async fromFill(fillTs, delivered, note) {
-    const body = await postJSON("api/calibration/points/from-fill", {
-      ...this.body, fill_ts: fillTs, delivered, note,
-    });
-    this.set(body.points, body.positions);
-    return body;
+    this.set(this.calibration.points);
   }
 
   /** The readings over `start`..`end` (ISO) as they'd be with the draft. */
@@ -174,7 +198,7 @@ class Draft extends EventTarget {
     const saved = await send("PUT", "api/calibration", body, { "If-Match": `"${this.calibration.etag}"` });
     this.calibration = saved;
     this.geometry = geometryOf(saved);
-    this.set(saved.points, saved.positions);
+    this.set(saved.points);
     this.dispatchEvent(new Event("saved"));
     return saved;
   }
