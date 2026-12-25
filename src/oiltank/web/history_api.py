@@ -6,16 +6,18 @@ the current axis (see :mod:`oiltank.epochs`). Archive records are matched to sto
 their timestamp, which is how a record's strip finds its epoch.
 """
 
+import hashlib
 import math
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
+import cv2
 import numpy as np
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 
 from oiltank.archive import DAY_RE, ArchiveReader, ArchiveRecord
@@ -27,7 +29,7 @@ from oiltank.geometry import STRIP_ROWS
 from oiltank.history import History
 from oiltank.readers.classical import ClassicalReader
 from oiltank.web.control import Control, Current
-from oiltank.web.kymograph import Carry, DayTiles, Grid
+from oiltank.web.kymograph import Carry, DayTiles, Grid, range_tile
 from oiltank.web.responses import IMMUTABLE, json_response
 from oiltank.web.timeline import build_series, scale
 
@@ -36,6 +38,7 @@ MAX_RANGE = timedelta(days=731)
 NEAREST_FRAME = timedelta(days=2)
 """How far from a reading the inspector looks for a full frame when its own record has none."""
 NO_CARRY: Carry = (1.0, 0.0)
+MAX_TILE_WIDTH = 1600
 
 
 def _pct(fraction: float | None) -> float | None:
@@ -224,9 +227,8 @@ def history_router(
             raise HTTPException(404, "not a day") from e
         return start, start + timedelta(days=1)
 
-    def carries(day: str, cur: Current) -> Callable[[ArchiveRecord], Carry]:
-        """How each of a day's records is carried onto the current axis, by its reading's epoch."""
-        start, end = day_range(day)
+    def carries(start: datetime, end: datetime, cur: Current) -> Callable[[ArchiveRecord], Carry]:
+        """How each record is carried onto the current axis, by its reading's epoch."""
         with history() as h:
             if h is None:
                 return lambda record: NO_CARRY
@@ -258,10 +260,10 @@ def history_router(
     @router.get("/api/archive/days/{day}")
     def archive_day(request: Request, day: str) -> Response:
         """A day's records, in order: the columns of its gauge-over-time tile."""
-        day_range(day)
+        start, end = day_range(day)
         cur = current()
         records = archive.records(day)
-        carry_of = carries(day, cur)
+        carry_of = carries(start, end, cur)
         carried = [carry_of(r) for r in records]
         t = np.array(
             [
@@ -294,13 +296,46 @@ def history_router(
             },
         )
 
+    @router.get("/api/kymograph.png", include_in_schema=False)
+    def kymograph_range(
+        request: Request,
+        start: datetime,
+        end: datetime,
+        width: Annotated[int, Query(ge=1, le=MAX_TILE_WIDTH)],
+    ) -> Response:
+        """One strip chart for the visible time range, with a column per horizontal pixel."""
+        start, end = time_range(start, end)
+        start, end = start.astimezone(UTC), end.astimezone(UTC)
+        cur = current()
+        first_day, last_day = start.date().isoformat(), end.date().isoformat()
+        days = archive.days()
+        records = [r for day in days if first_day <= day <= last_day for r in archive.records(day)]
+        previous = next((day for day in reversed(days) if day < first_day), None)
+        if previous is not None:
+            records.extend(archive.records(previous)[-1:])  # a strip can cross midnight
+        interval = settings.service.interval_min * 60
+        start_ts, end_ts = start.timestamp(), end.timestamp()
+        records = [r for r in records if start_ts - 3 * interval <= r.meta.ts.timestamp() < end_ts]
+        records.sort(key=lambda r: r.meta.ts.timestamp())
+        carry_of = carries(records[0].meta.ts, end, cur) if records else lambda r: NO_CARRY
+        image = range_tile(records, carry_of, grid_of(cur), start_ts, end_ts, width, interval)
+        ok, encoded = cv2.imencode(".png", image)
+        if not ok:
+            raise RuntimeError("couldn't encode the strip chart")
+        data = encoded.tobytes()
+        etag = f'"{hashlib.sha256(data).hexdigest()[:16]}"'
+        headers = {"Cache-Control": "no-cache", "ETag": etag}
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers=headers)
+        return Response(data, media_type="image/png", headers=headers)
+
     @router.get("/api/kymograph/{day}.png", include_in_schema=False)
     def kymograph(day: str, v: str | None = None) -> Response:
-        day_range(day)
+        start, end = day_range(day)
         if not archive.records(day):
             raise HTTPException(404, "no records that day")
         cur = current()
-        version, png = tiles.png(day, carries(day, cur), grid_of(cur))
+        version, png = tiles.png(day, carries(start, end, cur), grid_of(cur))
         cache = IMMUTABLE if v == version else "no-cache"
         return Response(
             png, media_type="image/png", headers={"Cache-Control": cache, "ETag": f'"{version}"'}
@@ -309,13 +344,14 @@ def history_router(
     @router.get("/api/archive/records/{day}/{key}")
     def record(request: Request, day: str, key: str) -> Response:
         rec = found(day, key)
+        start, end = day_range(day)
         cur = current()
         full = (
             rec
             if rec.frame_path is not None
             else archive.nearest_full_frame(rec.meta.ts, NEAREST_FRAME)
         )
-        return json_response(request, record_detail(rec, cur, carries(day, cur)(rec), full))
+        return json_response(request, record_detail(rec, cur, carries(start, end, cur)(rec), full))
 
     @router.get("/api/archive/records/{day}/{key}/scores")
     def scores(request: Request, day: str, key: str) -> Response:

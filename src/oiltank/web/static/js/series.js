@@ -55,30 +55,7 @@ export function nextEvent(series, i, dir, kind) {
   return -1;
 }
 
-/** The indexes from `i - radius` to `i + radius`, within `[0, n)`. */
-export function around(i, n, radius) {
-  const out = [];
-  for (let j = Math.max(0, i - radius); j <= Math.min(n - 1, i + radius); j += 1) out.push(j);
-  return out;
-}
-
-/** The median gap between readings, in seconds (0 for fewer than two). */
-export function medianSpacing(ts) {
-  if (ts.length < 2) return 0;
-  const gaps = [];
-  for (let i = 1; i < ts.length; i += 1) gaps.push(ts[i] - ts[i - 1]);
-  gaps.sort((a, b) => a - b);
-  return gaps[gaps.length >> 1];
-}
-
 /** The UTC day (YYYY-MM-DD) a time falls on: archive records are filed by it. */
 export function utcDay(t) {
   return new Date(t * 1000).toISOString().slice(0, 10);
-}
-
-/** The UTC days from `min` to `max`, inclusive. */
-export function utcDays(min, max) {
-  const out = [];
-  for (let t = Math.floor(min / DAY) * DAY; t <= max; t += DAY) out.push(utcDay(t));
-  return out;
 }

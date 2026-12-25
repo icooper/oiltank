@@ -6,7 +6,7 @@ import { colors, sized } from "./canvas.js";
 import { drawChart, levelY, PLOT } from "./chart.js";
 import { percent } from "./format.js";
 import { forget, Inspector, prefetch } from "./inspector.js";
-import { around, nearestIndex, nextEvent, stepBy, stepDays, utcDay, utcDays } from "./series.js";
+import { nearestIndex, nextEvent, stepBy, stepDays, utcDay } from "./series.js";
 import { RANGES } from "./store.js";
 import { drawStrips } from "./strips.js";
 import { DAY, HOUR, TimeScale } from "./timescale.js";
@@ -15,6 +15,9 @@ const SHORTEST = HOUR;
 const LONGEST = 2 * 365 * DAY;
 const LIVE_SLACK = 10 * 60; // a view ending this close to now follows new readings
 const REFRESH_MS = 60_000;
+const STRIP_DELAY_MS = 150;
+const MAX_TILE_WIDTH = 1600;
+const INSPECTOR_DAYS = 8;
 const SPEEDS = [2, 5, 10, 25];
 
 const now = () => Date.now() / 1000;
@@ -34,8 +37,9 @@ export class HistoryView {
     this.inspector = new Inspector(root.querySelector("#inspector"));
     this.series = null;
     this.loaded = null; // [start, end] of this.series
-    this.days = new Map(); // UTC day -> listing
+    this.days = new Map(); // UTC day -> record keys by timestamp, for the inspector
     this.pending = new Map(); // UTC day -> promise
+    this.stripImage = null;
     this.cursor = -1;
     this.range = "7d";
     this.playing = null;
@@ -62,9 +66,18 @@ export class HistoryView {
     this.loaded = null;
     this.etag = null;
     this.days.clear();
+    this.pending.clear();
+    clearTimeout(this.stripTimer);
+    this.stripRequest?.abort();
+    this.stripUrl = null;
+    this.stripImage?.bitmap.close();
+    this.stripImage = null;
     this.inspector.showing = null;
     forget();
-    if (this.scale) this.load();
+    if (this.scale) {
+      this.render();
+      this.load();
+    }
   }
 
   // ---- data -----------------------------------------------------------------------------------
@@ -105,19 +118,26 @@ export class HistoryView {
 
   /** Re-fetch the readings when following now (an unchanged series costs a 304). */
   async refresh() {
-    if (!this.series || !isLive(this.scale) || document.visibilityState !== "visible") return;
+    if (!this.loaded || this.root.hidden || !isLive(this.scale) || document.visibilityState !== "visible") return;
+    const scale = this.scale;
     const qs = new URLSearchParams({
       start: new Date(this.loaded[0] * 1000).toISOString(),
       end: new Date((now() + 60) * 1000).toISOString(),
     });
     try {
       const result = await getJSON(`api/readings?${qs}`, this.etag);
+      if (this.scale !== scale) return;
       this.etag = result.etag;
       if (!result.changed) return;
       const atEnd = this.cursor === this.series.readings.ts.length - 1;
       const max = now();
       this.scale = new TimeScale(max - this.scale.span, max, this.scale.left, this.scale.width);
-      this.days.clear(); // today's tile has a new column
+      const latest = result.body.readings.ts.at(-1);
+      if (latest != null) {
+        const day = utcDay(latest);
+        this.days.delete(day);
+        this.pending.delete(day);
+      }
       this.useSeries(result.body, [this.loaded[0], max + 60]);
       if (atEnd) this.go(this.series.readings.ts.length - 1);
     } catch {
@@ -125,32 +145,59 @@ export class HistoryView {
     }
   }
 
-  /** The UTC days in view, fetched once each (today's again on refresh). */
-  ensureDays() {
-    for (const day of utcDays(this.scale.min, this.scale.max)) {
-      if (this.days.has(day) || this.pending.has(day)) continue;
-      const p = getJSON(`api/archive/days/${day}`)
-        .then((r) => {
-          this.days.set(day, r.body);
-          this.renderStrips();
-          if (this.cursor >= 0 && utcDay(this.series.readings.ts[this.cursor]) === day) this.inspect();
-        })
-        .catch(() => this.days.set(day, { records: [], tile: null }))
-        .finally(() => this.pending.delete(day));
-      this.pending.set(day, p);
-    }
-    for (const day of this.days.keys()) {
-      if (day < utcDay(this.scale.min - 7 * DAY) || day > utcDay(this.scale.max + 7 * DAY)) this.days.delete(day);
-    }
+  /** Only list the UTC day the inspector needs. */
+  ensureDay(day) {
+    if (this.pending.has(day)) return;
+    const request = getJSON(`api/archive/days/${day}`)
+      .then((r) => {
+        const keys = new Map();
+        for (const { ts, key } of r.body.records) {
+          if (!keys.has(ts)) keys.set(ts, key);
+        }
+        return keys;
+      })
+      .catch(() => new Map())
+      .then((keys) => {
+        if (this.pending.get(day) !== request) return;
+        this.pending.delete(day);
+        this.days.set(day, keys);
+        if (this.days.size > INSPECTOR_DAYS) this.days.delete(this.days.keys().next().value);
+        if (this.cursor >= 0 && utcDay(this.series.readings.ts[this.cursor]) === day) this.inspect();
+      });
+    this.pending.set(day, request);
   }
 
-  /** The archive record of reading `i`, if its day has been listed and it has one. */
-  recordOf(i) {
-    const t = this.series.readings.ts[i];
-    const day = utcDay(t);
-    const listing = this.days.get(day);
-    const r = listing && listing.records.find((x) => x.ts === t);
-    return r ? { day, key: r.key } : null;
+  /** Fetch one image for the settled viewport. Keep drawing the old one while zooming. */
+  scheduleStrips() {
+    if (this.root.hidden) return;
+    const { min, max, width } = this.scale;
+    const qs = new URLSearchParams({
+      start: new Date(min * 1000).toISOString(),
+      end: new Date(max * 1000).toISOString(),
+      width: Math.min(MAX_TILE_WIDTH, Math.ceil(width)),
+    });
+    const url = `api/kymograph.png?${qs}`;
+    if (url === this.stripUrl) return;
+    this.stripUrl = url;
+    clearTimeout(this.stripTimer);
+    this.stripRequest?.abort();
+    const request = (this.stripRequest = new AbortController());
+    this.stripTimer = setTimeout(async () => {
+      try {
+        const response = await fetch(url, { signal: request.signal });
+        if (!response.ok) throw new Error(`Couldn't load the strip chart (${response.status})`);
+        const bitmap = await createImageBitmap(await response.blob());
+        if (request.signal.aborted) {
+          bitmap.close();
+          return;
+        }
+        this.stripImage?.bitmap.close();
+        this.stripImage = { bitmap, min, max };
+        this.renderStrips();
+      } catch {
+        if (!request.signal.aborted) this.stripUrl = null;
+      }
+    }, STRIP_DELAY_MS);
   }
 
   // ---- drawing --------------------------------------------------------------------------------
@@ -167,14 +214,13 @@ export class HistoryView {
     this.c = colors();
     drawChart(this.chart, this.width, this.chartHeight, this.scale, this.series, this.c);
     this.renderStrips();
-    this.ensureDays();
+    this.scheduleStrips();
     this.renderCursor();
   }
 
   renderStrips() {
     drawStrips(
-      this.strips, this.width, this.stripsHeight, this.scale, this.days, this.series,
-      this.series && this.series.scale, this.c || colors(), () => this.renderStrips(),
+      this.strips, this.width, this.stripsHeight, this.scale, this.stripImage, this.series, this.c,
     );
   }
 
@@ -239,12 +285,6 @@ export class HistoryView {
       return;
     }
     this.inspect();
-    const ts = this.series.readings.ts;
-    for (const j of around(this.cursor, ts.length, 5)) {
-      if (j === this.cursor) continue;
-      const rec = this.recordOf(j);
-      if (rec) prefetch(rec.day, rec.key);
-    }
     if (byUser) this.reportState();
   }
 
@@ -255,7 +295,13 @@ export class HistoryView {
       ts: r.ts[i], level: r.level[i], t: r.t[i], confidence: r.confidence[i],
       problem: r.problem[i], accepted: r.accepted[i],
     };
-    this.inspector.show(reading, this.recordOf(i));
+    const day = utcDay(reading.ts);
+    const keys = this.days.get(day);
+    const key = keys?.get(reading.ts);
+    this.inspector.show(reading, key ? { day, key } : null, !keys);
+    if (!keys) this.ensureDay(day);
+    const next = this.playing && keys?.get(r.ts[i + 1]);
+    if (next) prefetch(day, next);
   }
 
   reportState() {

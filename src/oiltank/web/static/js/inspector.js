@@ -62,8 +62,8 @@ export class Inspector {
 
   /** Show reading `reading` (`{ ts, level, t, confidence, problem, accepted }`), with its
    * archive record (`{ day, key }`) if it has one. */
-  show(reading, record) {
-    const id = record ? `${record.day}/${record.key}` : `ts:${reading.ts}`;
+  show(reading, record, loading) {
+    const id = record ? `${record.day}/${record.key}` : `${loading ? "loading" : "ts"}:${reading.ts}`;
     if (id === this.showing) return;
     this.showing = id;
     this.current = null;
@@ -73,7 +73,7 @@ export class Inspector {
     this.renderFacts(reading, null);
     this.redraw(id);
     if (!record) {
-      this.frameCaption.textContent = "No archive record for this reading.";
+      this.frameCaption.textContent = loading ? "Looking up the archive record…" : "No archive record for this reading.";
       return;
     }
     const cached = details.has(id);

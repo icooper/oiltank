@@ -3,8 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { around, medianSpacing, nearestIndex, nextEvent, stepBy, stepDays, utcDay, utcDays }
-  from "../../src/oiltank/web/static/js/series.js";
+import { nearestIndex, nextEvent, stepBy, stepDays, utcDay } from "../../src/oiltank/web/static/js/series.js";
 
 const T0 = Date.UTC(2026, 9, 13, 3) / 1000;
 const ts = Array.from({ length: 200 }, (_, i) => T0 + i * 900); // every 15 minutes
@@ -43,11 +42,6 @@ test("jumping to the next event", () => {
   assert.equal(nextEvent(series, 0, 1, "fill"), 7);
 });
 
-test("windows, spacing and UTC days", () => {
-  assert.deepEqual(around(1, 10, 2), [0, 1, 2, 3]);
-  assert.deepEqual(around(9, 10, 1), [8, 9]);
-  assert.equal(medianSpacing(ts), 900);
-  assert.equal(medianSpacing([T0]), 0);
+test("archive days use UTC", () => {
   assert.equal(utcDay(Date.UTC(2026, 9, 13, 23, 59) / 1000), "2026-10-13");
-  assert.deepEqual(utcDays(T0, T0 + 2 * 86400), ["2026-10-13", "2026-10-14", "2026-10-15"]);
 });
